@@ -25,10 +25,14 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
+from fix_markdown import fix_markdown_text
 
 REPO = "marsggbo/marsggbo.github.io"
 API_BASE = "https://api.github.com"
@@ -38,11 +42,22 @@ def get_token() -> str:
     token = os.environ.get("GH_TOKEN", "")
     if token:
         return token
-    token_file = Path.home() / ".claude/skills/marsggbo/github_token"
-    if token_file.exists():
-        return token_file.read_text().strip()
+    for candidate in (
+        Path(__file__).resolve().parent / "github_token",
+        Path.home() / ".claude/skills/marsggbo/github_token",
+    ):
+        if candidate.exists():
+            return candidate.read_text().strip()
+    try:
+        res = subprocess.run(
+            ["gh", "auth", "token"], capture_output=True, text=True, check=True
+        )
+        if res.stdout.strip():
+            return res.stdout.strip()
+    except Exception:
+        pass
     raise RuntimeError(
-        "No GitHub token. Set GH_TOKEN env var or create ~/.claude/skills/marsggbo/github_token"
+        "No GitHub token. Set GH_TOKEN env var, login via `gh auth login`, or create github_token"
     )
 
 
@@ -131,8 +146,12 @@ def main() -> None:
     # Collect ALL files (markdown + images) so they go in one commit
     files: list[tuple[str, bytes]] = []
 
-    # 1. Markdown — rewrite relative `assets/xxx.png` to absolute repo path
+    # 1. Markdown — auto-fix CommonMark `**` delimiter boundaries in-place, then rewrite image paths
     md_content = md_file.read_text(encoding="utf-8")
+    md_content, n_fixed = fix_markdown_text(md_content)
+    if n_fixed > 0:
+        md_file.write_text(md_content, encoding="utf-8")
+        print(f"  auto-fixed {n_fixed} bold boundary issue(s) in {md_name}")
     remote_img_base = f"/assets/img/posts/{slug}"
     md_content_remote = re.sub(r"\]\(assets/", f"]({remote_img_base}/", md_content)
     files.append((f"_posts/{md_name}", md_content_remote.encode("utf-8")))
